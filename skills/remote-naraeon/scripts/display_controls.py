@@ -27,10 +27,16 @@ def enum_actions(catalog, name):
     return schema.get("properties", {}).get("action", {}).get("enum", [])
 
 
-def state_fields(source):
-    fields = {key: source[key] for key in ("locked", "interactive", "accepted", "verified")
+def display_state(source):
+    fields = {target: source[key] for target, key in
+              (("locked", "device_locked"), ("interactive", "interactive"), ("keyguard_locked", "keyguard_locked"))
               if type(source.get(key)) is bool}
-    remaining = source.get("awake_remaining_seconds")
+    lease = source.get("keep_awake")
+    if not isinstance(lease, dict):
+        return fields
+    if type(lease.get("active")) is bool:
+        fields["awake_active"] = lease["active"]
+    remaining = lease.get("remaining_seconds")
     if type(remaining) is int and 0 <= remaining <= MAX_AWAKE_SECONDS:
         fields["awake_remaining_seconds"] = remaining
     return fields
@@ -48,13 +54,15 @@ def operate(client, catalog, action, *, seconds=None, reason=None, wait=35):
         raise BridgeError("기기의 화면 상태 조회 도구를 사용할 수 없습니다.")
     mode = invoke(client, "narae_status", {})
     phone = invoke(client, "phone_connection_status", {}, allow_error=True)
-    unlock = mode.get("unlock", {})
+    unlock = mode.get("unlock")
+    if not isinstance(unlock, dict):
+        unlock = {}
     display = enum_actions(catalog, "narae_display")
     unlock_actions = enum_actions(catalog, "narae_unlock")
     delegated = mode.get("operator_control_approved") is True
     state = {
         "connected": mode.get("connected") is True,
-        **state_fields(unlock),
+        **{key: unlock[key] for key in ("locked", "interactive") if type(unlock.get(key)) is bool},
         "phone_ready": phone.get("ready") is True,
         "vision": phone.get("vision") if type(phone.get("vision")) is bool else None,
         "operator_approved": delegated,
@@ -66,7 +74,13 @@ def operate(client, catalog, action, *, seconds=None, reason=None, wait=35):
     if action == "status":
         if "status" in display:
             metrics = invoke(client, "narae_display", {"action": "status"}, allow_error=True)
-            state.update(state_fields(metrics))
+            state.update(display_state(metrics))
+            support = metrics.get("support")
+            if not isinstance(support, dict):
+                support = {}
+            for command, capability in (("lock", "lock"), ("keep-awake", "keep_awake"),
+                                        ("release-awake", "keep_awake")):
+                state["supported"][command] = state["supported"][command] and support.get(capability) is True
         return state
     if not state["connected"]:
         raise BridgeError("기기 연결이 준비되지 않았습니다.")
@@ -97,6 +111,18 @@ def operate(client, catalog, action, *, seconds=None, reason=None, wait=35):
     if seconds is not None:
         request["seconds"] = seconds
     result = invoke(client, "narae_display", {**request, "action": action.replace("-", "_")})
-    if result.get("accepted") is not True:
-        raise BridgeError("기기에서 화면 전원 요청 수락을 확인하지 못했습니다. 상태를 확인하세요.")
-    return {"requested": True, **state_fields(result)}
+    fields = display_state(result)
+    outcome = result.get("result")
+    if action == "lock":
+        if outcome not in {"locked_verified", "already_locked", "lock_unverified", "lock_requested"}:
+            raise BridgeError("기기가 화면 잠금을 거절했습니다. 화면 상태에서 기기를 확인하세요.")
+        verified = result.get("lock_verified") is True
+    elif action == "keep-awake":
+        if outcome != "keeping_awake" or fields.get("awake_active") is not True:
+            raise BridgeError("기기의 화면 유지 시작을 확인하지 못했습니다.")
+        verified = True
+    else:
+        if outcome != "released" or fields.get("awake_active") is not False:
+            raise BridgeError("기기의 화면 유지 해제를 확인하지 못했습니다.")
+        verified = True
+    return {"requested": True, "verified": verified, "result": outcome, **fields}

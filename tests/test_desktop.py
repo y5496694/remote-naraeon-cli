@@ -104,7 +104,12 @@ class DisplayDevice:
             if self.polled == 1:
                 return obj({"state": "waiting_for_pattern_grid", "locked": True, "interactive": True})
             return obj({"state": "unlocked", "locked": False, "interactive": True})
-        return obj({"accepted": True, "verified": True, "awake_remaining_seconds": args.get("seconds", 0)})
+        action = args["action"]
+        outcome = {"status": "observed", "lock": "locked_verified",
+                   "keep_awake": "keeping_awake", "release_awake": "released"}[action]
+        return obj({"result": outcome, "interactive": action != "lock", "device_locked": action == "lock",
+                    "lock_verified": action == "lock", "support": {"lock": True, "keep_awake": True},
+                    "keep_awake": {"active": action == "keep_awake", "remaining_seconds": args.get("seconds", 0)}})
 
 
 def schema(*actions):
@@ -149,3 +154,26 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(args["action"], "keep_awake")
         self.assertEqual(args["seconds"], 300)
         self.assertTrue(args["request_id"])
+
+    def test_display_lock_requires_confirmation_and_status_uses_nested_fields(self):
+        self.catalog["narae_display"] = schema("status", "lock", "keep_awake", "release_awake")
+        device = DisplayDevice()
+        status = operate(device, self.catalog, "status")
+        self.assertTrue(status["interactive"])
+        self.assertFalse(status["locked"])
+        self.assertTrue(status["supported"]["keep-awake"])
+        self.assertEqual(status["awake_remaining_seconds"], 0)
+        locked = operate(device, self.catalog, "lock", reason="테스트 요청")
+        self.assertTrue(locked["verified"])
+        self.assertTrue(locked["locked"])
+        released = operate(device, self.catalog, "release-awake", reason="테스트 요청")
+        self.assertFalse(released["awake_active"])
+        original_request = device.request
+
+        def report_unverified(method, payload):
+            if payload["name"] == "narae_display":
+                return obj({"result": "lock_unverified", "lock_verified": False, "device_locked": False})
+            return original_request(method, payload)
+
+        device.request = report_unverified
+        self.assertFalse(operate(device, self.catalog, "lock", reason="테스트 요청")["verified"])

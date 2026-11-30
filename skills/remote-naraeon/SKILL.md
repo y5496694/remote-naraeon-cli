@@ -18,6 +18,7 @@ Windows 로컬 실행용이다. `scripts/remote_naraeon.py`를 Python 3.10 이�
 
 ## 여러 태블릿 · 기기 선택
 
+- Windows 프로그램은 `나래온 리모트.cmd` 또는 CLI의 `app`으로 연다. **기기 추가**에서 각 태블릿의 나래 MCP HTTPS 주소·Bearer 토큰이 담긴 복사 내용을 입력한다. 프로그램과 CLI는 같은 Windows DPAPI 저장소를 사용한다. 다른 폴더를 쓰면 공통 `NARAE_REMOTE_DATA_DIR` 또는 동일한 `--data-dir`를 사용한다.
 - `devices`로 로컬 기기 이름을 조회한다. 출력은 네트워크 연결 검증이 아니다.
 - 다중 기기에서는 **모든 명령에 `--device <이름>`을 서브명령 앞에 명시**한다. 누락하면 기존 default 연결이므로 다른 기기에 명령을 보내지 않도록 확인한다. 미등록 이름은 다른 연결로 대체하지 않는다.
 - 이름별 신규 등록은 사용자가 로컬 터미널에서 `--device tab1 register`로 숨김 입력한다. 저장은 `%LOCALAPPDATA%/RemoteNaraeonCLI/devices/<이름>.dpapi`; 기존 default와 원본은 보존한다.
@@ -28,6 +29,8 @@ Windows 로컬 실행용이다. `scripts/remote_naraeon.py`를 Python 3.10 이�
 - 관제 실패 시 해당 카드만 중지되며 자동 재시도·재인계하지 않는다. 중지는 로컬 관찰/조작 허용 상태를 지우되 기기의 원격 모드는 유지한다. 숨겨진 탭은 중지되므로 재개는 명시적 시작이다.
 - 브라우저 URL의 fragment는 단기 **로컬** 인증값이다. 원격 MCP 토큰은 브라우저에 전달하지 않는다. 화면은 메모리에서만 처리하며 관제 이미지를 계속 저장하지 않는다.
 - 최대 12개 제한과 시험 화면 3개의 브라우저 회귀를 실제 12대/실태블릿/Codex 종단 검증으로 과장하지 않는다. 고FPS 영상은 별도 Android/전송 구현 범위다.
+
+화면 전원은 `power status --devices tab1 tab2`로 상태와 지원 기능을 확인한다. 현재 사용자 요청이 있으면 `power wake --devices tab1 tab2 --reason "현재 요청"`로 승인된 등록 PIN·패턴을 기기 내부에서 쓰게 할 수 있다. `lock`, `keep-awake --seconds <1~3600>`, `release-awake`는 실제 Android 앱의 `narae_display` 지원과 운영자 위임이 있어야 한다. 각 명령의 결과와 상태를 기기별로 확인한다.
 
 ## 호출
 

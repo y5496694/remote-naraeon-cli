@@ -2,6 +2,30 @@
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>나래온 리모트 · 여러 태블릿</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
 <body><header><div><h1>나래온 리모트</h1><p>여러 태블릿 화면 · 기기별 제어</p></div><nav><button id="start-all">모두 보기 시작</button><button id="stop-all" class="danger">전체 관제 중지</button></nav></header>
 <aside>화면은 기기마다 계속 캡처해 표시합니다. 표시 속도는 연결 상태에 따라 달라집니다.</aside>
+<details id="registration" hidden>
+  <summary>기기 추가</summary>
+  <form id="add-device">
+    <label>기기 이름 <input name="device" required autocomplete="off" maxlength="40" pattern="[a-z0-9][a-z0-9_\-]{0,39}" placeholder="예: tab1"></label>
+    <label>나래 MCP 연결정보 <textarea name="connection" required rows="4" maxlength="12000" autocomplete="off" spellcheck="false" placeholder="나래온에서 ‘MCP 주소·인증 정보 복사’를 눌러 붙여넣으세요."></textarea></label>
+    <button type="submit">기기 등록</button>
+  </form>
+  <p id="register-status" role="status"></p>
+</details>
+<button type="button" id="refresh-devices" hidden>기기 목록 새로고침</button>
 <p id="notice" role="status">관제 연결 확인 중…</p><main id="grid"></main>
 <template id="device-card"><section class="card"><header><h2></h2><button class="expand">크게 보기</button></header><p class="status" role="status">중지됨 · 화면 보기 시작을 누르세요.</p><div class="screen"><img alt="아직 화면을 받지 않았습니다" draggable="false" hidden><span class="empty">태블릿 화면 대기</span></div><div class="buttons"><button class="start">화면 보기 시작</button><button class="stop">보기 중지</button><button class="arm">이 기기 제어권 확인·인계</button></div><p class="control-state">관찰 전용</p><div class="controls"><button data-action="home">홈</button><button data-action="back">뒤로</button><select class="scroll-target" aria-label="스크롤 영역"><option value="">스크롤 영역</option></select><button data-action="scroll_backward">위로 스크롤</button><button data-action="scroll_forward">아래로 스크롤</button></div><form class="typing"><select class="edit-target" aria-label="입력란"><option value="">입력란 선택</option></select><input class="text" type="text" maxlength="5000" placeholder="선택한 입력란에 넣을 문장" autocomplete="off" aria-label="입력할 문장"><button type="submit">문장 입력</button></form><small>제어권 인계 후 화면을 눌러 터치하세요. 위아래로 밀거나 끌면 선택한 영역이 스크롤됩니다.</small></section></template>
+<template id="device-power">
+  <details class="power">
+    <summary>화면 전원</summary>
+    <p class="power-status" role="status">화면 상태를 눌러 기기가 지원하는 기능을 확인하세요.</p>
+    <div class="buttons">
+      <button type="button" data-power="status">화면 상태</button>
+      <button type="button" data-power="wake">화면 켜기·잠금 해제</button>
+      <button type="button" data-power="lock">화면 끄기·잠그기</button>
+      <label>유지 시간(초) <input type="number" min="1" max="3600" step="1" value="300" required></label>
+      <button type="button" data-power="keep-awake">화면 유지</button>
+      <button type="button" data-power="release-awake">화면 유지 해제</button>
+    </div>
+  </details>
+</template>
 </body></html>

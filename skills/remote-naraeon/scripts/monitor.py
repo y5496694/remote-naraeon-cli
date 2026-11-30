@@ -2,14 +2,18 @@
 import hmac
 import json
 import math
+import os
 import secrets
+import subprocess
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fleet import Busy, FleetError
+from fleet import MAX_VIEW_DEVICES, Busy, FleetError
+from narae_client import BridgeError
+from secure_store import Store, StoreError, pasted_profile
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 MAX_BODY = 32 * 1024
@@ -22,12 +26,13 @@ class MonitorServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, fleet, port=0, interval=DEFAULT_INTERVAL):
+    def __init__(self, fleet, port=0, interval=DEFAULT_INTERVAL, *, profiles_dir=None):
         if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
             raise FleetError("관제 포트는 0~65535입니다.")
         if not math.isfinite(interval) or not MIN_INTERVAL <= interval <= MAX_INTERVAL:
             raise FleetError(f"화면 갱신 간격은 {MIN_INTERVAL}~{MAX_INTERVAL}초입니다.")
         self.fleet, self.interval = fleet, interval
+        self.profiles_dir = profiles_dir
         self.nonce = secrets.token_urlsafe(32)
         self.slots = threading.BoundedSemaphore(24)
         super().__init__(("127.0.0.1", port), Handler)
@@ -109,8 +114,9 @@ class Handler(BaseHTTPRequestHandler):
         route = self.path
         if route == "/api/devices":
             if self.permitted(private=True):
-                self.reply(200, {"devices": list(self.server.fleet.devices), "interval": self.server.interval,
-                                 "transport": "periodic-screenshots", "max_devices": 12})
+                self.reply(200, {"devices": self.server.fleet.names(), "interval": self.server.interval,
+                                 "transport": "periodic-screenshots", "max_devices": MAX_VIEW_DEVICES,
+                                 "registration": self.server.profiles_dir is not None})
             return
         assets = {"/": ("index.html", "text/html; charset=utf-8"),
                   "/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -124,7 +130,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.permitted(private=True):
             return
-        if self.path != "/api/device":
+        if self.path not in {"/api/device", "/api/register"}:
+            self.reply(404, {"ok": False})
+            return
+        if self.path == "/api/register" and self.server.profiles_dir is None:
             self.reply(404, {"ok": False})
             return
         try:
@@ -134,6 +143,14 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= MAX_BODY:
                 raise ValueError("요청 용량이 올바르지 않습니다.")
             body = json.loads(self.rfile.read(length))
+            if self.path == "/api/register":
+                if not isinstance(body, dict) or set(body) != {"device", "connection"}:
+                    raise StoreError("기기 이름과 연결정보가 필요합니다.")
+                profile = pasted_profile(body["connection"])
+                store = Store(self.server.profiles_dir, body["device"])
+                store.save(profile)
+                self.reply(200, {"ok": True, "result": {"device": store.device}})
+                return
             if (not isinstance(body, dict) or set(body) - {"device", "operation", "arguments"}
                     or not isinstance(body.get("device"), str) or not isinstance(body.get("operation"), str)
                     or not isinstance(body.get("arguments", {}), dict)):
@@ -142,20 +159,37 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"ok": True, "result": result})
         except Busy as exc:
             self.reply(409, {"ok": False, "busy": True, "error": str(exc)})
-        except (FleetError, ValueError) as exc:
+        except (BridgeError, StoreError, ValueError) as exc:
             self.reply(400, {"ok": False, "error": str(exc)})
         except Exception:
             # Remote transport/OS details could contain profile secrets.
             self.reply(502, {"ok": False, "error": "기기 연결 또는 요청에 실패했습니다. 결과가 불명확한 조작은 반복하지 말고 상태를 확인하세요."})
 
 
-def serve(fleet, port=0, interval=DEFAULT_INTERVAL, open_browser=True):
-    with MonitorServer(fleet, port, interval) as server:
-        print(json.dumps({"monitor_url": server.url, "devices": list(fleet.devices),
+def open_window(url, desktop):
+    if desktop and os.name == "nt":
+        for location in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"):
+            root = os.environ.get(location)
+            if not root:
+                continue
+            for browser in ("Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe"):
+                path = Path(root) / browser
+                if path.is_file():
+                    try:
+                        subprocess.Popen([str(path), "--app=" + url], close_fds=True)
+                        return
+                    except OSError:
+                        continue
+    webbrowser.open(url)
+
+
+def serve(fleet, port=0, interval=DEFAULT_INTERVAL, open_browser=True, *, profiles_dir=None):
+    with MonitorServer(fleet, port, interval, profiles_dir=profiles_dir) as server:
+        print(json.dumps({"monitor_url": server.url, "devices": fleet.names(),
                           "local_only": True, "transport": "periodic-screenshots",
                           "interval_seconds": interval, "stop": "Ctrl+C"}, ensure_ascii=False), flush=True)
         if open_browser:
-            webbrowser.open(server.url)
+            open_window(server.url, desktop=profiles_dir is not None)
         try:
             server.serve_forever(poll_interval=0.25)
         except KeyboardInterrupt:

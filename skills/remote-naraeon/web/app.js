@@ -1,9 +1,10 @@
 'use strict';
-// Remote credentials never enter the browser. The fragment is this local process's capability.
+// The fragment authenticates this tab to the local process.
 const session = location.hash.slice(1);
 history.replaceState(null, '', '/');
 const cards = [];
 let intervalMs;
+let maxViewing;
 async function api(path, data) {
   const response = await fetch(path, {method: data ? 'POST' : 'GET', cache: 'no-store',
     headers: {'X-Narae-Session': session, ...(data ? {'Content-Type': 'application/json'} : {})},
@@ -18,8 +19,10 @@ function makeCard(name) {
   const $ = selector => root.querySelector(selector);
   $('h2').textContent = name;
   const img = $('img'), status = $('.status');
+  const powerPanel = document.querySelector('#device-power').content.firstElementChild.cloneNode(true);
+  root.append(powerPanel);
   const state = {name, active: false, busy: false, timer: null, frame: null, armed: false, generation: 0,
-    receivedAt: -Infinity, gesture: null};
+    receivedAt: -Infinity, gesture: null, power: null};
   const request = (operation, args = {}) => api('/api/device', {device: name, operation, arguments: args});
   function message(text, error = false) { status.textContent = text; status.classList.toggle('error', error); }
   function buttons() {
@@ -32,6 +35,11 @@ function makeCard(name) {
     $('.screen').classList.toggle('interactive', interactive);
     $('.screen').classList.toggle('live', interactive && !state.busy);
     $('.control-state').textContent = state.armed ? '이 기기 제어권 확인됨' : '관찰 전용';
+    for (const b of powerPanel.querySelectorAll('[data-power]')) {
+      const kind = b.dataset.power;
+      b.disabled = state.busy || state.gesture !== null ||
+        (kind !== 'status' && (!state.power?.operator_approved || !state.power.supported?.[kind]));
+    }
   }
   function clearFrame() {
     state.frame = null;
@@ -84,6 +92,10 @@ function makeCard(name) {
   }
   async function refresh(start) {
     if (state.busy || state.gesture || document.hidden || (!start && !state.active)) return;
+    if (start && !state.active && cards.filter(card => card.state.active).length >= maxViewing) {
+      message('최대 ' + maxViewing + '대의 화면을 함께 볼 수 있습니다.', true);
+      return;
+    }
     state.active = true; state.busy = true; buttons();
     const generation = state.generation;
     try {
@@ -121,6 +133,44 @@ function makeCard(name) {
       }
     } catch (e) { if (generation === state.generation) halt(e.message + ' · 조작을 재전송하지 않았습니다.', true); }
     finally { state.busy = false; buttons(); schedule(); }
+  }
+  async function power(kind) {
+    if (state.busy || state.gesture || document.hidden) return;
+    const args = {action: kind};
+    if (kind !== 'status') {
+      args.reason = name + ' 기기의 ' + powerPanel.querySelector('[data-power="' + kind + '"]').textContent + '을 사용자가 요청했습니다.';
+    }
+    if (kind === 'keep-awake') {
+      const duration = powerPanel.querySelector('input');
+      if (!duration.reportValidity()) return;
+      args.seconds = duration.valueAsNumber;
+    }
+    clearTimeout(state.timer); state.busy = true; buttons();
+    const generation = state.generation;
+    const output = powerPanel.querySelector('.power-status');
+    output.textContent = '확인 중…';
+    try {
+      const result = await request('power', args);
+      if (generation !== state.generation) return;
+      if (kind === 'status') {
+        state.power = result;
+        const screen = result.locked === true ? '잠김' : result.interactive === true ? '화면 켜짐' : '화면 상태 미확인';
+        const support = ['lock', 'keep-awake'].filter(key => result.supported[key]).length;
+        const permission = result.operator_approved ? '' : ' · 운영자 위임 필요';
+        const remaining = result.awake_remaining_seconds > 0 ? ' · 유지 ' + result.awake_remaining_seconds + '초 남음' : '';
+        output.textContent = screen + permission + remaining + (support < 2 ? ' · 일부 전원 기능은 기기 앱 업데이트 필요' : '');
+      } else {
+        if (kind === 'lock') halt('화면 관제를 중지했습니다.');
+        output.textContent = result.verified ? '기기 상태를 확인했습니다.' : '요청 응답을 받았습니다. 화면 상태에서 확인하세요.';
+        if (kind === 'wake' && state.active) await receiveFrame(generation);
+      }
+    } catch (error) {
+      if (generation !== state.generation) return;
+      if (kind === 'lock') halt('화면 관제를 중지했습니다.');
+      output.textContent = error.message;
+    } finally {
+      state.busy = false; buttons(); schedule();
+    }
   }
   $('.start').onclick = () => refresh(true);
   $('.stop').onclick = stop;
@@ -186,14 +236,49 @@ function makeCard(name) {
     if (!id) { message('입력할 항목을 선택하세요.', true); return; }
     action('type', {node_id: Number(id), text: $('.text').value});
   };
+  for (const button of powerPanel.querySelectorAll('[data-power]')) {
+    button.onclick = () => power(button.dataset.power);
+  }
   buttons();
   return {start: () => refresh(true), stop, state};
 }
 async function init() {
   if (!session) throw new Error('인증된 관제 URL로 여세요. 터미널에서 monitor를 다시 실행할 수 있습니다.');
-  const config = await api('/api/devices'); intervalMs = config.interval * 1000;
-  for (const name of config.devices) cards.push(makeCard(name));
-  document.querySelector('#notice').textContent = config.devices.length + '대 등록 · 화면은 시작 버튼을 누른 기기만 조회합니다.';
+  const notice = document.querySelector('#notice');
+  async function refreshDevices() {
+    const config = await api('/api/devices');
+    intervalMs = config.interval * 1000;
+    maxViewing = config.max_devices;
+    for (const name of config.devices) {
+      if (!cards.some(card => card.state.name === name)) cards.push(makeCard(name));
+    }
+    notice.textContent = cards.length ? cards.length + '대 등록' : '기기 추가에서 나래 MCP 연결정보를 등록하세요.';
+    return config;
+  }
+  const config = await refreshDevices();
+  if (config.registration) {
+    const panel = document.querySelector('#registration');
+    const refresh = document.querySelector('#refresh-devices');
+    panel.hidden = refresh.hidden = false;
+    panel.open = !cards.length;
+    refresh.onclick = () => refreshDevices().catch(error => { notice.textContent = error.message; });
+    const form = document.querySelector('#add-device');
+    const report = document.querySelector('#register-status');
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const button = form.querySelector('button');
+      const values = new FormData(form);
+      form.elements.connection.value = '';
+      button.disabled = true;
+      try {
+        const result = await api('/api/register', Object.fromEntries(values));
+        form.reset();
+        report.textContent = result.device + ' 등록 완료';
+        await refreshDevices();
+      } catch (error) { report.textContent = error.message; }
+      finally { button.disabled = false; }
+    };
+  }
   document.querySelector('#start-all').onclick = () => cards.forEach(c => { if (!c.state.active) c.start(); });
   document.querySelector('#stop-all').onclick = () => cards.forEach(c => c.stop());
   document.addEventListener('visibilitychange', () => {

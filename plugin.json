@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "remote-naraeon-cli",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "기기별 암호화 연결과 다중 태블릿 화면 관제·제어를 제공하는 Windows 나래온 CLI·스킬",
   "extensions": {
     "com.openai": {

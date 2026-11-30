@@ -1,20 +1,23 @@
 # 원격 나래온 CLI
 
-나래온 앱과 연동해 휴대폰·태블릿 여러 대를 선택해 조회·조작하는 Windows CLI입니다.
+나래온 앱과 연동해 휴대폰·태블릿 여러 대를 조회하고 조작하는 Windows 프로그램과 CLI입니다.
 
-## 여러 태블릿 화면 관제 (0.4.1)
+## 여러 태블릿 화면 관제 (0.5.0)
 
-- 기기별 `--device tab1` 암호화 연결, 기존 default 연결 보존
+- 프로그램과 CLI가 같은 Windows 암호화 연결을 사용합니다.
 - 최대 12개 선택 기기의 실제 화면을 PC 브라우저 격자로 주기적 갱신
 - 기기별 제어권 확인 후 화면 클릭·터치, 위아래 밀어서 스크롤, 홈/뒤로·한글 입력
 - 다른 Wi-Fi에서도 각 기기의 기존 HTTPS MCP 연결 사용; ADB·USB 불필요
 - 기기별 실패 격리, 자동 재인계·변경 재시도 없음, 화면은 메모리에서만 처리
 
 ```powershell
+.\naraeon.cmd app
 .\naraeon.cmd --device tab1 register
 .\naraeon.cmd --device tab2 register
 .\naraeon.cmd monitor --devices tab1 tab2
 ```
+
+**Windows 프로그램**은 ZIP의 `나래온 리모트.cmd`로 실행할 수 있습니다. **기기 추가**에서 이름을 지정하고, 태블릿의 나래 MCP 화면에서 복사한 **MCP 주소·인증 정보**를 한 대씩 붙여넣으세요. HTTPS 주소와 Bearer 토큰이 모두 있어야 등록됩니다. 등록한 기기는 CLI의 `devices`에 표시됩니다. CLI에서 추가한 기기는 프로그램의 **기기 목록 새로고침**으로 불러올 수 있습니다.
 
 관제창은 주기적 캡처를 사용합니다. 기본은 캡처 완료 후 1초 대기입니다. Android 12 이상 기기에서 더 짧은 간격을 쓰려면 `--interval 0.5`를 지정하세요. 실제 표시 간격에는 네트워크와 기기 처리 시간이 더해집니다. 기기의 최초 연결·접근성·허용 앱·화면 이미지 전달은 직접 승인해야 합니다.
 
@@ -74,6 +77,20 @@ Windows에서 나래온 MCP 서버에 접속해 휴대폰 연결 상태, 화면,
 
 **원격 잠금 해제**에는 기기별 PIN·패턴 등록과 별도의 운영자 위임이 필요합니다. 나래온 **설정 → 원격 → 나래 MCP → 운영자 내부 기능 검증 허용/중지**에서 **이 범위만 승인**을 누르고 **자체 테스트 승인됨** 표시를 확인하세요. [기기별 설정과 확인 방법](여러%20태블릿%20사용안내.md#잠긴-태블릿도-pc에서-열려면)
 
+### 화면 전원
+
+프로그램에서 해당 카드의 **화면 전원 → 화면 상태**를 눌러 사용할 수 있는 기능을 확인합니다. **화면 켜기·잠금 해제**는 승인된 기기의 `narae_unlock`을 통해 등록 PIN·패턴으로 잠금을 풉니다. **화면 끄기·잠그기**, **화면 유지**, **화면 유지 해제**는 해당 기기의 Android 앱에서 `narae_display`의 해당 동작을 제공해야 사용할 수 있습니다. 유지 시간은 1~3,600초로 지정합니다.
+
+```powershell
+.\naraeon.cmd power status --devices tab1 tab2 tab3 tab4
+.\naraeon.cmd power wake --devices tab1 tab2 --reason "업무용 화면을 켜 달라는 요청"
+.\naraeon.cmd --device tab1 power keep-awake --seconds 600 --reason "자료 10분 표시"
+.\naraeon.cmd --device tab1 power release-awake --reason "자료 표시 완료"
+.\naraeon.cmd --device tab1 power lock --reason "기기 사용 종료"
+```
+
+CLI는 지정한 기기의 결과를 각각 JSON으로 반환합니다. **Cron, ESP32 이벤트, 조건부 프롬프트, 문서 자동 열기**는 후속 기능입니다.
+
 ## 화면 캡처 · 이미지 반환
 
 ```powershell
@@ -81,7 +98,7 @@ Windows에서 나래온 MCP 서버에 접속해 휴대폰 연결 상태, 화면,
 .\naraeon.cmd screenshot --output .\capture.jpg
 ```
 
-최신 화면 revision을 읽고 캡처를 한 번 요청합니다. 실제 MCP 이미지 데이터를 JPEG/PNG 파일로 저장하고 `images[].path`, 크기, MIME, SHA-256, `MEDIA:` 첨부 경로를 반환합니다. base64를 기본 출력에 쏟아내지 않습니다. 기존 파일은 덮어쓰지 않으며 기본 저장 위치는 `%LOCALAPPDATA%\RemoteNaraeonCLI\captures`입니다. 실제 앱의 JPEG는 `.jpg`/`.jpeg`로 저장하세요.
+최신 화면 revision을 읽고 캡처를 한 번 요청합니다. 실제 MCP 이미지 데이터를 JPEG/PNG 파일로 저장하고 `images[].path`, 크기, MIME, SHA-256, `MEDIA:` 첨부 경로를 반환합니다. base64를 기본 출력에 쏟아내지 않습니다. 기존 파일은 덮어쓰지 않으며 기본 저장 위치는 앱·CLI 공용 폴더의 `captures`입니다. 실제 앱의 JPEG는 `.jpg`/`.jpeg`로 저장하세요.
 
 **캡처 도구가 안 보이면:** 나래온 **설정 → 내장 휴대폰 조작 설정 → ‘요청한 화면 이미지를 선택한 AI 제공자에 전달 허용’**을 직접 켠 뒤 도구 목록을 다시 조회하세요. 접근성·허용 앱·현재 원격 제어권도 필요합니다. 잠금·민감 정보·보호 화면의 차단을 우회하지 않습니다. CLI가 이 권한을 자동으로 켜거나 원격 모드를 바꾸지 않습니다.
 
@@ -89,13 +106,13 @@ Windows에서 나래온 MCP 서버에 접속해 휴대폰 연결 상태, 화면,
 
 ## 연결정보 저장
 
-CLI 전용 저장 파일은 `%LOCALAPPDATA%\RemoteNaraeonCLI\connection-v2.dpapi`이며
-Windows 현재 사용자 DPAPI로 암호화합니다. 저장 파일이 없으면 기존
+프로그램과 CLI는 기본적으로 `%LOCALAPPDATA%\RemoteNaraeonCLI`를 함께 사용하고 Windows 현재 사용자 DPAPI로 암호화합니다. 다른 폴더를 사용하려면 공통으로 `NARAE_REMOTE_DATA_DIR`를 지정하거나 실행할 때 `--data-dir`를 사용합니다. 기기별 파일은 `devices\기기이름.dpapi`에 저장됩니다. CLI의 기존 default 저장 파일이 없으면
 `NARAE_MCP_URL`/`NARAE_MCP_TOKEN` 환경변수 또는
 `$CODEX_HOME/secrets/narae-phone.dpapi`(기본 `~/.codex`)를 사용합니다.
 
 실제 주소·토큰·자격 증명 파일은 이 저장소와 릴리스 ZIP에 포함되지 않습니다.
 각 PC에서 본인의 연결정보를 사용합니다. 나래온 서버의 인증과 토큰 만료 정책은 적용됩니다.
+직접 붙여넣기 입력을 자동화할 때는 `register --paste`로 한 기기의 복사한 정보를 UTF-8 표준입력으로 전달할 수 있습니다.
 
 ## Codex 플러그인
 

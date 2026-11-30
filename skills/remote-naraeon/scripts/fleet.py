@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 
+from display_controls import operate
 from narae_client import BridgeError, Client, tool_failed
 from screen_images import MAX_IMAGE_BYTES, image_blocks, image_shape, tool_object
 from secure_store import device_id
@@ -93,6 +94,15 @@ class Device:
             epoch = self.epoch
         try:
             args = arguments or {}
+            if operation == "power":
+                if set(args) - {"action", "seconds", "reason"} or not isinstance(args.get("action"), str):
+                    raise FleetError("잘못된 화면 전원 요청입니다.")
+                client = self._connect()
+                self.catalog = {tool["name"]: tool for tool in client.tools()}
+                result = operate(client, self.catalog, **args)
+                if args["action"] == "lock":
+                    self.stop()
+                return result
             if operation == "frame":
                 if set(args) - {"start"} or ("start" in args and not isinstance(args["start"], bool)):
                     raise FleetError("잘못된 화면 조회 인수입니다.")
@@ -102,9 +112,10 @@ class Device:
                     if not self.active:
                         raise FleetError("화면 조회가 중지됐습니다. 명시적으로 다시 시작하세요.")
                 # Catalog is refreshed on every explicit start (permission updates).
-                self._connect()
                 if args.get("start"):
-                    self.catalog = {t["name"]: t for t in self.client.tools()}
+                    self.client = None
+                    self.catalog = {}
+                self._connect()
                 result = self._capture()
             elif operation == "arm":
                 if args:
@@ -128,9 +139,10 @@ class Device:
         except Busy:
             raise
         except Exception:
-            self.stop()
-            self.client = None
-            self.catalog = {}
+            if operation != "power" or args.get("action") == "lock":
+                self.stop()
+                self.client = None
+                self.catalog = {}
             raise
         finally:
             self.operation.release()
@@ -224,17 +236,46 @@ class Device:
         return {"accepted": True, "verified": False, "message": "요청 수락. 새 화면에서 결과를 확인하세요."}
 
 
+MAX_VIEW_DEVICES = 12
+
+
 class Fleet:
-    def __init__(self, names, loader, timeout=15, client_factory=Client):
-        if not names or len(names) > 12 or len(set(names)) != len(names):
+    def __init__(self, names, loader, timeout=15, client_factory=Client, *, discover=None):
+        if (not names and discover is None) or len(names) > MAX_VIEW_DEVICES or len(set(names)) != len(names):
             raise FleetError("서로 다른 기기 1~12대를 선택하세요.")
+        self.loader, self.timeout, self.client_factory = loader, timeout, client_factory
+        self.discover = discover
+        self.lock = threading.Lock()
+        self.starting = set()
         self.devices = {name: Device(name, loader, timeout, client_factory) for name in names}
 
+    def names(self):
+        return self.discover() if self.discover else list(self.devices)
+
     def run(self, name, operation, arguments=None):
-        if name not in self.devices:
+        if name not in self.names():
             raise FleetError("이번 관제에서 선택하지 않은 기기입니다.")
-        return self.devices[name].run(operation, arguments)
+        with self.lock:
+            device = self.devices.get(name)
+            if device is None:
+                device = Device(name, self.loader, self.timeout, self.client_factory)
+                self.devices[name] = device
+            reserve = (self.discover is not None and operation == "frame" and
+                       (arguments or {}).get("start") is True and not device.active and name not in self.starting)
+            if reserve:
+                viewing = self.starting | {item.name for item in self.devices.values() if item.active}
+                if len(viewing) >= MAX_VIEW_DEVICES:
+                    raise FleetError("최대 12대의 화면을 함께 볼 수 있습니다.")
+                self.starting.add(name)
+        try:
+            return device.run(operation, arguments)
+        finally:
+            if reserve:
+                with self.lock:
+                    self.starting.remove(name)
 
     def close(self):
-        for device in self.devices.values():
+        with self.lock:
+            devices = list(self.devices.values())
+        for device in devices:
             device.stop()

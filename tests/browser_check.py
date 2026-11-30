@@ -40,7 +40,7 @@ def main():
             return result
         tablet.request = request
     fleet = Fleet(list(tablets), lambda name: {'name': name}, client_factory=lambda p,t: tablets[p['name']])
-    server = MonitorServer(fleet, interval=1)
+    server = MonitorServer(fleet, interval=0.5)
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
     errors = []
     checks = []
@@ -66,7 +66,7 @@ def main():
             page.wait_for_function("() => !document.querySelector('.card .controls button').disabled")
             image = card1.locator('img'); rect = image.bounding_box()
             image.click(position={'x': rect['width'] * .25, 'y': rect['height'] * .50})
-            page.wait_for_function("() => document.querySelector('.card .status').textContent.includes('수신')")
+            page.wait_for_function("() => !document.querySelector('.card .controls button').disabled")
             actions = [c for c in tablets['qa-tab1'].calls if c['name'] == 'phone_act']
             assert len(actions) == 1, actions
             args = actions[0]['arguments']
@@ -97,6 +97,27 @@ def main():
             args2 = [c for c in tablets['qa-tab2'].calls if c['name']=='phone_act'][-1]['arguments']
             assert abs(args2['x']-900)<3 and abs(args2['y']-200)<3, args2
             checks.append('landscape expanded card maps click without letterbox or device confusion')
+            # A gesture must keep the displayed frame on this card while other cards refresh.
+            im2.scroll_into_view_if_needed()
+            card2.locator('.screen.live').wait_for()
+            box2 = im2.bounding_box()
+            x, y = box2['x'] + box2['width'] / 2, box2['y'] + box2['height'] / 2
+            page.mouse.move(x, y)
+            page.mouse.down()
+            region = card2.locator('.scroll-target')
+            assert region.input_value() == '0'
+            start_a = len(tablets['qa-tab1'].calls)
+            during_b = len(tablets['qa-tab2'].calls)
+            page.wait_for_timeout(760)
+            assert len(tablets['qa-tab1'].calls) > start_a
+            assert len(tablets['qa-tab2'].calls) == during_b
+            page.mouse.move(x, y - 100, steps=5)
+            page.mouse.up()
+            page.wait_for_function("() => !document.querySelectorAll('.card')[1].querySelector('.controls button').disabled")
+            actions2 = [c['arguments'] for c in tablets['qa-tab2'].calls if c['name'] == 'phone_act']
+            assert len(actions2) == 2 and actions2[-1]['action'] == 'scroll_forward'
+            assert actions2[-1]['node_id'] == 0 and actions2[-1]['revision'] != args2['revision']
+            checks.append('a drag freezes only its own frame, then scrolls the selected node once')
             # A timeout on tablet 1 stops it, leaving tablet 2 viewing independently.
             tablets['qa-tab1'].fail = 'phone_read_screen'
             page.wait_for_function("() => document.querySelector('.card .status').classList.contains('error')", timeout=12000)
@@ -108,10 +129,23 @@ def main():
             checks.append('read timeout stops only failed card, clears image and never retries')
             page.get_by_role('button', name='전체 관제 중지').click()
             page.wait_for_function("() => [...document.querySelectorAll('.screen img')].every(i=>i.hidden)")
+            page.wait_for_function("() => [...document.querySelectorAll('.start')].every(b=>!b.disabled)")
             assert all(not dev.active and not dev.armed for dev in fleet.devices.values())
-            page.set_viewport_size({'width': 390, 'height': 844})
-            page.screenshot(path=str(root/'mobile-fixtures.png'), full_page=True)
-            assert page.evaluate('() => document.documentElement.scrollWidth <= innerWidth'), 'horizontal overflow'
+            page.close()
+            mobile = browser.new_page(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True)
+            mobile.on('pageerror', lambda e: errors.append(str(e)))
+            mobile.goto(server.url)
+            mobile_card = mobile.locator('.card').nth(2)
+            mobile_card.locator('.start').tap()
+            mobile_card.locator('.arm').tap()
+            mobile_card.locator('.screen.live').wait_for()
+            mobile_card.locator('img').tap()
+            mobile.wait_for_function("() => document.querySelectorAll('.card')[2].querySelector('.screen.live')")
+            touch = [c['arguments'] for c in tablets['qa-tab3'].calls if c['name'] == 'phone_act']
+            assert len(touch) == 1 and touch[0]['action'] == 'tap' and touch[0]['image_id'].startswith('qa-tab3-')
+            checks.append('a touchscreen tap controls only the selected portrait device')
+            mobile.screenshot(path=str(root/'mobile-fixtures.png'), full_page=True)
+            assert mobile.evaluate('() => document.documentElement.scrollWidth <= innerWidth'), 'horizontal overflow'
             checks.append('global stop clears frames and control arming; mobile has no horizontal overflow')
             assert not errors, errors
             browser.close()

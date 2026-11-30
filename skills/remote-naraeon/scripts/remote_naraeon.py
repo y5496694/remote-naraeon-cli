@@ -9,11 +9,11 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from narae_client import BridgeError, Client, load_profile, tool_failed
+from monitor import DEFAULT_INTERVAL, MIN_INTERVAL, MAX_INTERVAL, serve
+from narae_client import VERSION, BridgeError, Client, load_profile, tool_failed
 from secure_store import Store, StoreError, registered_devices
 from screen_images import capture, save_images, suppress_images
 
-VERSION = "0.4.0"
 SECRET_FIELDS = {"pin", "token", "access_token", "refreshtoken", "refresh_token", "password",
                  "secret", "client_secret", "authorization", "api_key", "apikey"}
 
@@ -88,7 +88,8 @@ def arguments():
     monitor = sub.add_parser("monitor", help="여러 기기의 로컬 화면 관제창 열기")
     monitor.add_argument("--devices", nargs="+", help="선택할 기기 이름. 생략 시 등록된 모든 기기")
     monitor.add_argument("--port", type=int, default=0, help="로컬 포트. 0은 빈 포트 자동 선택")
-    monitor.add_argument("--interval", type=float, default=2, help="캡처 완료 후 갱신 대기 1~30초")
+    monitor.add_argument("--interval", type=float, default=DEFAULT_INTERVAL,
+                         help=f"캡처 완료 후 갱신 대기 {MIN_INTERVAL}~{MAX_INTERVAL}초 (기본 {DEFAULT_INTERVAL}초)")
     monitor.add_argument("--no-browser", action="store_true", help="브라우저 자동 열기 없이 URL 반환")
     sub.add_parser("info", help="실제 MCP 서버 연결·초기화 확인")
     sub.add_parser("phone-status", help="나래 상태와 휴대폰 연결 상태 조회")
@@ -133,7 +134,6 @@ def main():
             if any(name not in names for name in selected):
                 raise StoreError("선택한 기기에 등록된 연결정보가 없습니다.")
             from fleet import Fleet
-            from monitor import serve
             fleet = Fleet(selected, lambda name: resolve_profile(Store(args.data_dir, name))[0], args.timeout)
             serve(fleet, args.port, args.interval, open_browser=not args.no_browser)
             return 0

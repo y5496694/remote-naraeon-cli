@@ -13,17 +13,20 @@ from fleet import Busy, FleetError
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 MAX_BODY = 32 * 1024
+DEFAULT_INTERVAL = 1
+MIN_INTERVAL = 0.5
+MAX_INTERVAL = 30
 
 
 class MonitorServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, fleet, port=0, interval=2):
+    def __init__(self, fleet, port=0, interval=DEFAULT_INTERVAL):
         if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
             raise FleetError("관제 포트는 0~65535입니다.")
-        if not math.isfinite(interval) or not 1 <= interval <= 30:
-            raise FleetError("화면 갱신 간격은 1~30초입니다.")
+        if not math.isfinite(interval) or not MIN_INTERVAL <= interval <= MAX_INTERVAL:
+            raise FleetError(f"화면 갱신 간격은 {MIN_INTERVAL}~{MAX_INTERVAL}초입니다.")
         self.fleet, self.interval = fleet, interval
         self.nonce = secrets.token_urlsafe(32)
         self.slots = threading.BoundedSemaphore(24)
@@ -146,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(502, {"ok": False, "error": "기기 연결 또는 요청에 실패했습니다. 결과가 불명확한 조작은 반복하지 말고 상태를 확인하세요."})
 
 
-def serve(fleet, port=0, interval=2, open_browser=True):
+def serve(fleet, port=0, interval=DEFAULT_INTERVAL, open_browser=True):
     with MonitorServer(fleet, port, interval) as server:
         print(json.dumps({"monitor_url": server.url, "devices": list(fleet.devices),
                           "local_only": True, "transport": "periodic-screenshots",

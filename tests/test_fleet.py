@@ -265,6 +265,7 @@ class HTTPTests(unittest.TestCase):
         status, headers, body = self.http('/api/devices')
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)['devices'], ['tab1'])
+        self.assertEqual(json.loads(body)['interval'], 1)
         self.assertEqual(headers['Cache-Control'], 'no-store')
         self.assertNotIn('Access-Control-Allow-Origin', headers)
         self.assertNotIn(self.server.nonce.encode(), body)
@@ -299,8 +300,10 @@ class HTTPTests(unittest.TestCase):
         self.assertNotIn(b'<script>', body)
 
     def test_invalid_interval_fails_before_bind(self):
-        for interval in (0, float('nan'), 31):
+        for interval in (0, 0.49, float('nan'), 31):
             with self.assertRaises(FleetError): MonitorServer(self.server.fleet, interval=interval)
+        with MonitorServer(self.server.fleet, interval=0.5) as fast:
+            self.assertEqual(fast.interval, 0.5)
 
 
 @unittest.skipUnless(os.name == 'nt', 'Real Windows DPAPI required')

@@ -3,7 +3,7 @@
 const session = location.hash.slice(1);
 history.replaceState(null, '', '/');
 const cards = [];
-let intervalMs = 2000;
+let intervalMs;
 async function api(path, data) {
   const response = await fetch(path, {method: data ? 'POST' : 'GET', cache: 'no-store',
     headers: {'X-Narae-Session': session, ...(data ? {'Content-Type': 'application/json'} : {})},
@@ -18,15 +18,20 @@ function makeCard(name) {
   const $ = selector => root.querySelector(selector);
   $('h2').textContent = name;
   const img = $('img'), status = $('.status');
-  const state = {name, root, active: false, busy: false, timer: null, frame: null, armed: false, generation: 0};
+  const state = {name, active: false, busy: false, timer: null, frame: null, armed: false, generation: 0,
+    receivedAt: -Infinity, gesture: null};
   const request = (operation, args = {}) => api('/api/device', {device: name, operation, arguments: args});
   function message(text, error = false) { status.textContent = text; status.classList.toggle('error', error); }
   function buttons() {
     $('.start').disabled = state.busy || state.active;
-    $('.arm').disabled = state.busy || !state.active;
-    for (const b of root.querySelectorAll('.controls button,.typing button,.typing input,.typing select')) b.disabled = state.busy || !state.armed || !state.frame;
-    $('.screen').classList.toggle('live', state.armed && !state.busy && !!state.frame);
-    $('.control-state').textContent = state.armed ? '이 기기 제어권 확인됨 · 화면을 클릭해 터치' : '관찰 전용 · 제어권 자동 인계 없음';
+    $('.arm').disabled = state.busy || state.gesture !== null || !state.active || state.armed;
+    const ready = state.armed && !!state.frame;
+    for (const b of root.querySelectorAll('.controls button,.typing button')) b.disabled = !ready || state.busy || state.gesture !== null;
+    for (const field of root.querySelectorAll('select,.typing input')) field.disabled = !ready;
+    const interactive = ready && (state.frame.tap_supported || state.frame.scrollable.length > 0);
+    $('.screen').classList.toggle('interactive', interactive);
+    $('.screen').classList.toggle('live', interactive && !state.busy);
+    $('.control-state').textContent = state.armed ? '이 기기 제어권 확인됨' : '관찰 전용';
   }
   function clearFrame() {
     state.frame = null;
@@ -35,6 +40,7 @@ function makeCard(name) {
   }
   function halt(text, error = false) {
     state.active = state.armed = false; state.generation++;
+    state.gesture = null;
     clearTimeout(state.timer); clearFrame(); message(text, error); buttons();
   }
   async function stop() {
@@ -42,11 +48,23 @@ function makeCard(name) {
     try { await request('stop'); } catch (e) { message(e.message, true); }
   }
   function options(select, entries, placeholder) {
+    const current = [...select.options].slice(1);
+    if (current.length === entries.length && entries.every(([id, label], i) =>
+      current[i].value === String(id) && current[i].text === label)) return;
     const chosen = select.value;
     select.replaceChildren(new Option(placeholder, ''));
     for (const [id, label] of entries) select.add(new Option(label, String(id)));
     if (chosen !== '' && [...select.options].some(o => o.value === chosen)) select.value = chosen;
     else if (entries.length === 1) select.value = String(entries[0][0]);
+  }
+  async function receiveFrame(generation, start = false) {
+    // Leave time between Android screenshots even after a quick control action.
+    const wait = Math.min(intervalMs, 1000) - (performance.now() - state.receivedAt);
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    if (state.generation !== generation || !state.active || document.hidden) return;
+    const frame = await request('frame', {start});
+    state.receivedAt = performance.now();
+    if (state.generation === generation && state.active && !document.hidden) await display(frame);
   }
   async function display(frame) {
     const generation = state.generation;
@@ -58,24 +76,23 @@ function makeCard(name) {
     $('.empty').hidden = true;
     options($('.edit-target'), frame.editable.map(n => [n.id, n.label]), '입력란 선택');
     options($('.scroll-target'), frame.scrollable.map(id => [id, '스크롤 영역 ' + id]), '스크롤 영역');
-    message('수신 ' + new Date(frame.captured_at * 1000).toLocaleTimeString('ko-KR') + ' · ' + frame.width + '×' + frame.height + ' · 다음 갱신 ' + intervalMs / 1000 + '초 뒤');
+    message('수신 ' + new Date(frame.captured_at * 1000).toLocaleTimeString('ko-KR') + ' · ' + frame.width + '×' + frame.height);
   }
   function schedule() {
     clearTimeout(state.timer);
-    if (state.active && !document.hidden) state.timer = setTimeout(() => refresh(false), intervalMs);
+    if (state.active && !state.gesture && !document.hidden) state.timer = setTimeout(() => refresh(false), intervalMs);
   }
   async function refresh(start) {
-    if (state.busy || document.hidden || (!start && !state.active)) return;
+    if (state.busy || state.gesture || document.hidden || (!start && !state.active)) return;
     state.active = true; state.busy = true; buttons();
     const generation = state.generation;
     try {
-      const frame = await request('frame', {start});
-      if (generation === state.generation && state.active) await display(frame);
+      await receiveFrame(generation, start);
     } catch (e) { if (generation === state.generation) halt(e.message + ' · 자동 재연결 없음', true); }
     finally { state.busy = false; buttons(); schedule(); }
   }
   async function arm() {
-    if (state.busy || !state.active) return;
+    if (state.busy || state.gesture || !state.active || state.armed || document.hidden) return;
     clearTimeout(state.timer); state.busy = true; buttons();
     const generation = state.generation;
     try {
@@ -83,14 +100,13 @@ function makeCard(name) {
       if (generation === state.generation && state.active) {
         clearFrame(); state.armed = true;
         message('제어권 확인됨 · 새 화면 수신 중…');
-        const frame = await request('frame');
-        if (generation === state.generation && state.active) await display(frame);
+        await receiveFrame(generation);
       }
     } catch (e) { if (generation === state.generation) halt(e.message, true); }
     finally { state.busy = false; buttons(); schedule(); }
   }
   async function action(kind, extra = {}) {
-    if (!state.armed || !state.frame || state.busy || !state.active) return;
+    if (!state.armed || !state.frame || state.busy || state.gesture || !state.active || document.hidden) return;
     const generation = state.generation;
     clearTimeout(state.timer); state.busy = true; buttons();
     const frameId = state.frame.frame_id;
@@ -101,8 +117,7 @@ function makeCard(name) {
       if (generation === state.generation && state.active) {
         message('조작 요청 수락 · 새 화면으로 결과 확인 중…');
         // One observation; no automatic mutation retry.
-        const frame = await request('frame');
-        if (generation === state.generation && state.active) await display(frame);
+        await receiveFrame(generation);
       }
     } catch (e) { if (generation === state.generation) halt(e.message + ' · 조작을 재전송하지 않았습니다.', true); }
     finally { state.busy = false; buttons(); schedule(); }
@@ -111,21 +126,60 @@ function makeCard(name) {
   $('.stop').onclick = stop;
   $('.arm').onclick = arm;
   $('.expand').onclick = () => { const expanded = root.classList.toggle('expanded'); $('.expand').textContent = expanded ? '격자로 복귀' : '크게 보기'; };
-  img.onclick = e => {
-    if (!state.frame || !state.frame.tap_supported) return;
+  function scroll(kind) {
+    const id = $('.scroll-target').value;
+    if (!id) { message('스크롤 영역을 선택하세요.', true); return; }
+    action(kind, {node_id: Number(id)});
+  }
+  img.onpointerdown = e => {
+    if (e.button !== 0 || !state.armed || !state.frame || state.gesture || document.hidden) return;
+    if (!state.frame.tap_supported && !state.frame.scrollable.length) return;
+    if (state.busy) {
+      message('새 화면을 받는 중입니다. 화면이 갱신되면 다시 터치하세요.');
+      return;
+    }
+    clearTimeout(state.timer);
     const box = img.getBoundingClientRect();
+    img.setPointerCapture(e.pointerId);
+    state.gesture = {id: e.pointerId, x: e.clientX, y: e.clientY, box, frame: state.frame, moved: false};
+    buttons();
+  };
+  img.onpointermove = e => {
+    const gesture = state.gesture;
+    if (gesture?.id === e.pointerId && Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) >= 12) {
+      gesture.moved = true;
+    }
+  };
+  function finishGesture(e) {
+    const gesture = state.gesture;
+    if (!gesture || gesture.id !== e.pointerId) return null;
+    state.gesture = null;
+    buttons();
+    schedule();
+    return gesture;
+  }
+  img.onpointercancel = finishGesture;
+  img.onlostpointercapture = finishGesture;
+  img.onpointerup = e => {
+    const gesture = finishGesture(e);
+    if (!gesture || state.frame !== gesture.frame) return;
+    const dx = e.clientX - gesture.x, dy = e.clientY - gesture.y;
+    if (Math.abs(dy) >= 24 && Math.abs(dy) > Math.abs(dx)) {
+      scroll(dy < 0 ? 'scroll_forward' : 'scroll_backward');
+      return;
+    }
+    if (gesture.moved || Math.hypot(dx, dy) >= 12 || !gesture.frame.tap_supported) return;
     // The <img> element keeps its natural aspect ratio; letterbox is outside it.
-    const x = (e.clientX - box.left) * state.frame.width / box.width;
-    const y = (e.clientY - box.top) * state.frame.height / box.height;
-    if (x >= 0 && y >= 0 && x < state.frame.width && y < state.frame.height) action('tap', {x, y});
+    const {box} = gesture;
+    const {width, height} = gesture.frame;
+    const x = (gesture.x - box.left) * width / box.width;
+    const y = (gesture.y - box.top) * height / box.height;
+    if (x >= 0 && y >= 0 && x < width && y < height) action('tap', {x, y});
   };
   for (const b of root.querySelectorAll('[data-action]')) b.onclick = () => {
     const kind = b.dataset.action;
-    if (kind.startsWith('scroll_')) {
-      const id = $('.scroll-target').value;
-      if (!id) { message('스크롤 영역을 선택하세요.', true); return; }
-      action(kind, {node_id: Number(id)});
-    } else action(kind);
+    if (kind.startsWith('scroll_')) scroll(kind);
+    else action(kind);
   };
   $('.typing').onsubmit = e => {
     e.preventDefault(); const id = $('.edit-target').value;
@@ -133,7 +187,7 @@ function makeCard(name) {
     action('type', {node_id: Number(id), text: $('.text').value});
   };
   buttons();
-  return {start: () => refresh(true), stop, pause: () => { clearTimeout(state.timer); }, state};
+  return {start: () => refresh(true), stop, state};
 }
 async function init() {
   if (!session) throw new Error('인증된 관제 URL로 여세요. 터미널에서 monitor를 다시 실행할 수 있습니다.');

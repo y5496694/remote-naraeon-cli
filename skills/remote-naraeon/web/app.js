@@ -21,6 +21,9 @@ function makeCard(name) {
   const img = $('img'), status = $('.status');
   const powerPanel = document.querySelector('#device-power').content.firstElementChild.cloneNode(true);
   root.append(powerPanel);
+  const ai = document.querySelector('#phone-ai').content.firstElementChild.cloneNode(true);
+  root.append(ai);
+  let proposal = null, expiry;
   const state = {name, active: false, busy: false, timer: null, frame: null, armed: false, generation: 0,
     receivedAt: -Infinity, gesture: null, power: null};
   const request = (operation, args = {}) => api('/api/device', {device: name, operation, arguments: args});
@@ -29,6 +32,8 @@ function makeCard(name) {
     $('.start').disabled = state.busy || state.active;
     $('.arm').disabled = state.busy || state.gesture !== null || !state.active || state.armed;
     const ready = state.armed && !!state.frame;
+    ai.querySelector('.ask').disabled = !ready || state.busy || !!state.gesture;
+    ai.querySelector('.apply').disabled = !proposal || !ready || state.busy || !!state.gesture;
     for (const b of root.querySelectorAll('.controls button,.typing button')) b.disabled = !ready || state.busy || state.gesture !== null;
     for (const field of root.querySelectorAll('select,.typing input')) field.disabled = !ready;
     const interactive = ready && (state.frame.tap_supported || state.frame.scrollable.length > 0);
@@ -47,6 +52,7 @@ function makeCard(name) {
     $('.empty').hidden = false;
   }
   function halt(text, error = false) {
+    clearProposal();
     state.active = state.armed = false; state.generation++;
     state.gesture = null;
     clearTimeout(state.timer); clearFrame(); message(text, error); buttons();
@@ -88,7 +94,7 @@ function makeCard(name) {
   }
   function schedule() {
     clearTimeout(state.timer);
-    if (state.active && !state.gesture && !document.hidden) state.timer = setTimeout(() => refresh(false), intervalMs);
+    if (state.active && !state.gesture && !proposal && !document.hidden) state.timer = setTimeout(() => refresh(false), intervalMs);
   }
   async function refresh(start) {
     if (state.busy || state.gesture || document.hidden || (!start && !state.active)) return;
@@ -121,6 +127,7 @@ function makeCard(name) {
     if (!state.armed || !state.frame || state.busy || state.gesture || !state.active || document.hidden) return;
     const generation = state.generation;
     clearTimeout(state.timer); state.busy = true; buttons();
+    clearProposal();
     const frameId = state.frame.frame_id;
     // The displayed frame is consumed exactly once, including on timeout.
     state.frame = null;
@@ -172,6 +179,39 @@ function makeCard(name) {
       state.busy = false; buttons(); schedule();
     }
   }
+  function clearProposal() {
+    clearTimeout(expiry);
+    proposal = null;
+    ai.querySelector('.preview').textContent = '';
+  }
+  async function phoneAI(apply) {
+    if (!state.active || !state.armed || !state.frame || state.busy || state.gesture || document.hidden) return;
+    const text = ai.querySelector('input').value.trim();
+    if ((apply && !proposal) || (!apply && !text)) return;
+    const pending = proposal;
+    clearProposal();
+    clearTimeout(state.timer);
+    state.busy = true; buttons();
+    const generation = state.generation;
+    message(apply ? '화면이 그대로인지 확인 중…' : '스테이션 AI가 화면을 확인 중…');
+    try {
+      if (apply) {
+        await request('ai_apply', {id: pending.id});
+        await receiveFrame(generation);
+      } else {
+        const offered = await request('ai_propose', {instruction: text});
+        if (generation !== state.generation || document.hidden) return;
+        await display(offered.frame);
+        if (generation !== state.generation || !state.active || document.hidden) return;
+        proposal = offered.proposal;
+        ai.querySelector('.preview').textContent = proposal ? `${proposal.label} · 화면 좌표 (${proposal.x}, ${proposal.y}) · 30초 안에 확인` : '안전하게 제안할 터치가 없어요.';
+        if (proposal) expiry = setTimeout(() => { clearProposal(); buttons(); schedule(); }, 30000);
+      }
+    } catch (e) { if (generation === state.generation) halt(e.message, true); }
+    finally { state.busy = false; buttons(); schedule(); }
+  }
+  ai.querySelector('.ask').onclick = () => phoneAI(false);
+  ai.querySelector('.apply').onclick = () => phoneAI(true);
   $('.start').onclick = () => refresh(true);
   $('.stop').onclick = stop;
   $('.arm').onclick = arm;

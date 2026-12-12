@@ -6,6 +6,7 @@ operation lock. Screenshot revisions and image IDs are never mixed across device
 import base64
 import binascii
 import math
+import hashlib
 import threading
 import time
 import uuid
@@ -62,6 +63,7 @@ class Device:
         self.client = None
         self.catalog = {}
         self.frame = None
+        self.proposal = None
 
     def stop(self):
         # Does not wait for a slow in-flight read. Its response will be discarded.
@@ -69,6 +71,7 @@ class Device:
             self.epoch += 1
             self.active = self.armed = False
             self.frame = None
+            self.proposal = None
         return {"stopped": True, "inflight_may_finish": self.operation.locked(),
                 "remote_mode_changed": False}
 
@@ -129,6 +132,9 @@ class Device:
                 result = {"armed": True, "remote_mode_changed": False}
             elif operation == "action":
                 result = self._action(args)
+            elif operation in {"ai_propose", "ai_apply"}:
+                from local_phone_ai import propose, apply
+                result = (propose if operation == "ai_propose" else apply)(self, args, epoch)
             else:
                 raise FleetError("지원하지 않는 관제 요청입니다.")
             with self.lifecycle:
@@ -165,7 +171,8 @@ class Device:
             raise FleetError("이미지 식별자가 올바르지 않습니다.")
         frame = {"id": uuid.uuid4().hex, "revision": revision,
                  "image_id": image_id, "width": width, "height": height,
-                 "at": time.monotonic(), "nodes": screen.get("nodes", [])}
+                 "at": time.monotonic(), "nodes": screen.get("nodes", []),
+                 "digest": hashlib.sha256(raw).digest(), "package": screen.get("package")}
         if not isinstance(frame["nodes"], list) or any(not isinstance(n, dict) for n in frame["nodes"]):
             raise FleetError("화면 요소 형식이 올바르지 않습니다.")
         with self.lifecycle:
@@ -191,6 +198,7 @@ class Device:
             if (not frame or args.get("frame_id") != frame["id"] or
                     time.monotonic() - frame["at"] > 10):
                 raise FleetError("표시된 화면이 오래되었거나 다른 화면입니다. 다시 보고 조작하세요.")
+            self.proposal = None
             # A frame is single-use even if an action times out or is denied.
             self.frame = None
         action = args.get("action")
